@@ -1,0 +1,232 @@
+# Generated from .github/workflows/agent.yml of the repository AGENT_SWARM_REPOSITORY names,
+# at commit d31145f311a9c4b0f0930ff8ece4377bbb00f3f8, whose .github/actions it runs.
+# Do not edit by hand: publish a new copy there with `make publish`.
+
+name: agent
+
+on:
+  workflow_call:
+    inputs:
+      agent:
+        description: "Key in agents.yaml: review, docs, secrets, updates, triage, refine, loop"
+        type: string
+        required: true
+      model:
+        description: "A key of models.yaml to run on instead of the agent's own; empty for the registry's choice"
+        type: string
+        default: ""
+      provider:
+        description: "Where the tokens come from. Only `vertex` (Vertex AI in the GCP project) exists; kept so callers can name it"
+        type: string
+        default: vertex
+      check_command:
+        description: "The repository's definition of done, as the agent should run it"
+        type: string
+        default: make check
+      number:
+        description: "Pull request or issue number the run is about, if any"
+        type: string
+        default: ""
+      label:
+        description: "Queue label for the loop agent"
+        type: string
+        default: ""
+      extra:
+        description: "Extra run-context lines the caller wants in the prompt"
+        type: string
+        default: ""
+      timeout_minutes:
+        description: "Wall-clock ceiling of the job"
+        type: number
+        default: 30
+      token_repositories:
+        description: "Other repositories of the organisation the token may also read, comma-separated: private dependencies the check command installs. The App must be installed on each."
+        type: string
+        default: ""
+      board_repository:
+        description: "The repository of the organisation that holds the board's Topics and Features, so triage can link one as the parent of an issue here (issues write there, nothing else). The App must be installed on it. Empty: parents only in this repository."
+        type: string
+        default: ""
+    outputs:
+      verdict:
+        description: "The refiner's last word, READY or NOT READY (tools/verdict.py); a caller gates the loop on it. Empty for every other agent."
+        value: ${{ jobs.run.outputs.verdict }}
+    secrets:
+      AGENT_APP_CLIENT_ID:
+        required: true
+      AGENT_APP_PRIVATE_KEY:
+        required: true
+      GCP_WORKLOAD_IDENTITY_PROVIDER:
+        required: true
+      GCP_SERVICE_ACCOUNT:
+        required: true
+      GCP_PROJECT_ID:
+        required: true
+
+permissions: {}
+
+env:
+  AGENT_SWARM_COMMIT: "d31145f311a9c4b0f0930ff8ece4377bbb00f3f8"
+  AGENT_SWARM_REPOSITORY: ${{ vars.AGENT_SWARM_REPOSITORY }}
+
+jobs:
+  gate:
+    name: who started it
+    if: contains(fromJSON('["issues", "issue_comment", "pull_request_review"]'), github.event_name)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    outputs:
+      allowed: ${{ steps.gate.outputs.allowed }}
+    steps:
+      - &commit
+        name: Find agent-swarm and the commit of this workflow file
+        id: commit
+        env:
+          MORE: ${{ inputs.token_repositories }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, re, sys, urllib.request
+
+          owner = os.environ["GITHUB_REPOSITORY_OWNER"]
+          swarm = os.environ.get("AGENT_SWARM_REPOSITORY", "")
+          variable = "the organisation variable AGENT_SWARM_REPOSITORY"
+          if not swarm:
+              sys.exit("::error::" + variable + " is not set or not visible to this repository; it names"
+                       " the repository that holds the agents' prompts and tools, as <owner>/<name>")
+          prefix, _, name = swarm.partition("/")
+          if prefix != owner or not name:
+              sys.exit("::error::" + variable + " must be <owner>/<name> with the owner " + owner
+                       + ", where the App's tokens are minted")
+          if "/" in name:
+              sys.exit("::error::" + variable + " must be <owner>/<name>, with one slash")
+          more = "".join(os.environ.get("MORE", "").split())
+          readers = name + ("," + more if more else "")
+
+          stamp = os.environ.get("AGENT_SWARM_COMMIT", "")
+          if stamp:
+              if not re.fullmatch(r"[0-9a-f]{40}", stamp):
+                  sys.exit("::error::AGENT_SWARM_COMMIT is set but is not a full commit (40 hex characters)")
+              sha, source = stamp, " (published copy)"
+          else:
+              url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+              bearer = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
+              if not url or not bearer:
+                  sys.exit("::error::no OIDC token endpoint in this job; the caller's job needs `id-token: write`")
+              request = urllib.request.Request(
+                  url + "&audience=agent-swarm-workflow-commit", headers={"Authorization": "Bearer " + bearer}
+              )
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  token = json.load(response)["value"]
+              payload = token.split(".")[1]
+              claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+              sha, source = str(claims.get("job_workflow_sha", "")), ""
+              if not re.fullmatch(r"[0-9a-f]{40}", sha):
+                  sys.exit("::error::the job's OIDC token names no commit for this workflow file (job_workflow_sha)")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("sha=" + sha + "\nswarm=" + name + "\nreaders=" + readers + "\n")
+          print(swarm + " at " + sha + source)
+          PY
+
+      - name: Mint the read-only token for agent-swarm
+        id: reader
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.commit.outputs.swarm }}
+          permission-contents: read
+          permission-metadata: read
+
+      - name: Check out agent-swarm's actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.AGENT_SWARM_REPOSITORY }}
+          ref: ${{ steps.commit.outputs.sha }}
+          path: .agent-swarm
+          token: ${{ steps.reader.outputs.token }}
+          persist-credentials: false
+          sparse-checkout: .github/actions
+
+      - name: Check that a person with write access started the run
+        id: gate
+        uses: ./.agent-swarm/.github/actions/gate
+        with:
+          app_client_id: ${{ secrets.AGENT_APP_CLIENT_ID }}
+          app_private_key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+
+  run:
+    needs: gate
+    if: "!cancelled() && (needs.gate.result == 'skipped' || needs.gate.outputs.allowed == 'true')"
+    name: ${{ inputs.agent }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    outputs:
+      verdict: ${{ steps.run.outputs.verdict }}
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: agent-${{ inputs.agent }}-${{ github.repository }}-${{ inputs.agent == 'loop' && 'one' || (inputs.number || 'scheduled') }}
+      cancel-in-progress: false
+    env:
+      FORCE_COLOR: "1"
+      PYTHONPATH: ${{ github.workspace }}/.agent-swarm
+    steps:
+      - name: Note when the run started
+        run: |
+          mkdir -p "$RUNNER_TEMP/agent"
+          date +%s > "$RUNNER_TEMP/agent/start_time.txt"
+
+      - *commit
+
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ github.token }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Mint the read-only token for agent-swarm and the dependencies
+        id: reader
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.commit.outputs.readers }}
+          permission-contents: read
+          permission-metadata: read
+
+      - name: Check out agent-swarm
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.AGENT_SWARM_REPOSITORY }}
+          ref: ${{ steps.commit.outputs.sha }}
+          path: .agent-swarm
+          token: ${{ steps.reader.outputs.token }}
+          persist-credentials: false
+
+      - name: Run the agent with agent-swarm's run action
+        id: run
+        uses: ./.agent-swarm/.github/actions/run
+        with:
+          agent: ${{ inputs.agent }}
+          model: ${{ inputs.model }}
+          provider: ${{ inputs.provider }}
+          check_command: ${{ inputs.check_command }}
+          number: ${{ inputs.number }}
+          label: ${{ inputs.label }}
+          extra: ${{ inputs.extra }}
+          timeout_minutes: ${{ inputs.timeout_minutes }}
+          token_repositories: ${{ inputs.token_repositories }}
+          board_repository: ${{ inputs.board_repository }}
+          reader_token: ${{ steps.reader.outputs.token }}
+          agent_swarm_commit: ${{ steps.commit.outputs.sha }}
+          app_client_id: ${{ secrets.AGENT_APP_CLIENT_ID }}
+          app_private_key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          gcp_workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          gcp_service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          gcp_project_id: ${{ secrets.GCP_PROJECT_ID }}
