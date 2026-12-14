@@ -1,5 +1,5 @@
 # Generated from .github/workflows/agent.yml of the repository AGENT_SWARM_REPOSITORY names,
-# at commit d31145f311a9c4b0f0930ff8ece4377bbb00f3f8, whose .github/actions it runs.
+# at commit 0ea006b7b10ca96723f0ffd5e7f00332d2febc45. It runs the .github/actions of that repository's release branch.
 # Do not edit by hand: publish a new copy there with `make publish`.
 
 name: agent
@@ -66,7 +66,8 @@ on:
 permissions: {}
 
 env:
-  AGENT_SWARM_COMMIT: "d31145f311a9c4b0f0930ff8ece4377bbb00f3f8"
+  AGENT_SWARM_REF: "release"
+  AGENT_SWARM_WRAPPER: "76ad55fb115a043fc94b76ce57d4c2270bbdaf3dcc763424ffc1a65f1545b108"
   AGENT_SWARM_REPOSITORY: ${{ vars.AGENT_SWARM_REPOSITORY }}
 
 jobs:
@@ -104,11 +105,11 @@ jobs:
           more = "".join(os.environ.get("MORE", "").split())
           readers = name + ("," + more if more else "")
 
-          stamp = os.environ.get("AGENT_SWARM_COMMIT", "")
+          stamp = os.environ.get("AGENT_SWARM_REF", "")
           if stamp:
-              if not re.fullmatch(r"[0-9a-f]{40}", stamp):
-                  sys.exit("::error::AGENT_SWARM_COMMIT is set but is not a full commit (40 hex characters)")
-              sha, source = stamp, " (published copy)"
+              if stamp != "release" and not re.fullmatch(r"[0-9a-f]{40}", stamp):
+                  sys.exit("::error::AGENT_SWARM_REF is set but is neither release nor a full commit")
+              ref, source = stamp, " (published copy)"
           else:
               url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
               bearer = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
@@ -121,12 +122,12 @@ jobs:
                   token = json.load(response)["value"]
               payload = token.split(".")[1]
               claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-              sha, source = str(claims.get("job_workflow_sha", "")), ""
-              if not re.fullmatch(r"[0-9a-f]{40}", sha):
+              ref, source = str(claims.get("job_workflow_sha", "")), ""
+              if not re.fullmatch(r"[0-9a-f]{40}", ref):
                   sys.exit("::error::the job's OIDC token names no commit for this workflow file (job_workflow_sha)")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              out.write("sha=" + sha + "\nswarm=" + name + "\nreaders=" + readers + "\n")
-          print(swarm + " at " + sha + source)
+              out.write("ref=" + ref + "\nswarm=" + name + "\nreaders=" + readers + "\n")
+          print(swarm + " at " + ref + source)
           PY
 
       - name: Mint the read-only token for agent-swarm
@@ -144,16 +145,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.AGENT_SWARM_REPOSITORY }}
-          ref: ${{ steps.commit.outputs.sha }}
+          ref: ${{ steps.commit.outputs.ref }}
           path: .agent-swarm
           token: ${{ steps.reader.outputs.token }}
           persist-credentials: false
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            .github/actions
+            .github/workflows
+            tools
 
       - name: Check that a person with write access started the run
         id: gate
         uses: ./.agent-swarm/.github/actions/gate
         with:
+          wrapper_digest: ${{ env.AGENT_SWARM_WRAPPER }}
           app_client_id: ${{ secrets.AGENT_APP_CLIENT_ID }}
           app_private_key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
 
@@ -204,7 +209,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.AGENT_SWARM_REPOSITORY }}
-          ref: ${{ steps.commit.outputs.sha }}
+          ref: ${{ steps.commit.outputs.ref }}
           path: .agent-swarm
           token: ${{ steps.reader.outputs.token }}
           persist-credentials: false
@@ -223,8 +228,11 @@ jobs:
           timeout_minutes: ${{ inputs.timeout_minutes }}
           token_repositories: ${{ inputs.token_repositories }}
           board_repository: ${{ inputs.board_repository }}
+          issue_parent: ${{ vars.AGENT_ISSUE_PARENT }}
+          issue_type: ${{ vars.AGENT_ISSUE_TYPE }}
           reader_token: ${{ steps.reader.outputs.token }}
-          agent_swarm_commit: ${{ steps.commit.outputs.sha }}
+          agent_swarm_commit: ${{ steps.commit.outputs.ref }}
+          wrapper_digest: ${{ env.AGENT_SWARM_WRAPPER }}
           app_client_id: ${{ secrets.AGENT_APP_CLIENT_ID }}
           app_private_key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
           gcp_workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
