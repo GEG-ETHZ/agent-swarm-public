@@ -1,5 +1,5 @@
 # Generated from .github/workflows/agent.yml of the repository AGENT_SWARM_REPOSITORY names,
-# at commit 75044fa0eff843d44dfdfd7027e70d61e1853072. It runs the .github/actions of that repository's release branch.
+# at commit 7cdfe39f49f3cff000e3520158ce2d7e54099c18. It runs the .github/actions of that repository's release branch.
 # Do not edit by hand: publish a new copy there with `make publish`.
 
 name: agent
@@ -71,7 +71,7 @@ permissions: {}
 
 env:
   AGENT_SWARM_REF: "release"
-  AGENT_SWARM_WRAPPER: "7da846209113f2f319c6984258f4e6016bbd8b6c1fdccb013287dc76578a4937"
+  AGENT_SWARM_WRAPPER: "75d1aeae1ef18677b635e8695dc9403f8d2468f341b45b7511cb57f998ef8f8b"
   AGENT_SWARM_REPOSITORY: ${{ vars.AGENT_SWARM_REPOSITORY }}
 
 jobs:
@@ -180,6 +180,7 @@ jobs:
     concurrency:
       group: agent-${{ inputs.agent }}-${{ github.repository }}-${{ inputs.agent == 'loop' && 'one' || (inputs.number || 'scheduled') }}
       cancel-in-progress: false
+      queue: max
     env:
       FORCE_COLOR: "1"
       PYTHONPATH: ${{ github.workspace }}/.agent-swarm
